@@ -168,16 +168,16 @@ After adding plugs:
 
 ## 5. TLS and remote access notes (optional)
 
-In our setup we:
+In our setup we (example only, adapt to your environment):
 
 - Ran Home Assistant on `http://127.0.0.1:8123`.
 - Terminated TLS on Apache with a Let’s Encrypt certificate.
-- Exposed HA at `https://rdircio.ddns.net:10443/` and used that URL as
+- Exposed HA at `https://your-public-domain.example:10443/` and used that URL as
   `external_url` in `configuration.yaml`:
 
 ```yaml
 homeassistant:
-  external_url: "https://rdircio.ddns.net:10443"
+  external_url: "https://your-public-domain.example:10443"
   internal_url: "http://127.0.0.1:8123"
 ```
 
@@ -186,7 +186,7 @@ And the Apache vhost (simplified) looked like:
 ```apache
 <IfModule mod_ssl.c>
 <VirtualHost *:10443>
-    ServerName rdircio.ddns.net
+    ServerName your-public-domain.example
 
     <Proxy *>
         Require all granted
@@ -205,13 +205,13 @@ And the Apache vhost (simplified) looked like:
         RequestHeader set X-Forwarded-Port "10443"
     </Location>
 
-    SSLCertificateFile /etc/letsencrypt/live/rdircio.ddns.net/fullchain.pem
-    SSLCertificateKeyFile /etc/letsencrypt/live/rdircio.ddns.net/privkey.pem
+    SSLCertificateFile /etc/letsencrypt/live/your-public-domain.example/fullchain.pem
+    SSLCertificateKeyFile /etc/letsencrypt/live/your-public-domain.example/privkey.pem
     Include /etc/letsencrypt/options-ssl-apache.conf
 </VirtualHost>
 </IfModule>
 ```
 
 This allows Home Assistant mobile apps to connect at
-`https://rdircio.ddns.net:10443` without dealing with subpaths like `/ha/`.
+`https://your-public-domain.example:10443` without dealing with subpaths like `/ha/`.
 
