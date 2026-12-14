@@ -1,0 +1,19 @@
+# Byte-compiled / optimized
+__pycache__/
+*.py[cod]
+
+# Local virtualenv created in this folder (must never be committed)
+bin/
+include/
+lib/
+lib64
+pyvenv.cfg
+share/
+pip-selfcheck.json
+
+# Editors / IDE
+.idea/
+.vscode/
+
+# PR scratch (just the PR body text, not part of the project)
+/PR_BODY.md

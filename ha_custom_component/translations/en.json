@@ -1,0 +1,36 @@
+{
+  "title": "Briturn (Zengge)",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Find your Briturn devices",
+        "description": "Enter the part of your network to scan for Briturn / Zengge Wi-Fi lights and plugs.\n\n- `192.168.68` scans your whole network\n- `192.168.68.100-110` scans just that range (faster)",
+        "data": {
+          "prefix": "Network or IP range"
+        },
+        "data_description": {
+          "prefix": "For example 192.168.68.100-110"
+        }
+      },
+      "select_device": {
+        "title": "Add a Briturn device",
+        "description": "Found {count} device(s). Choose one, give it a name, and pick whether it is a light or a plug.",
+        "data": {
+          "ip": "Device",
+          "name": "Name",
+          "type": "Device type"
+        },
+        "data_description": {
+          "name": "The name shown in Home Assistant, e.g. \"Lounge Lamp\"."
+        }
+      }
+    },
+    "error": {
+      "invalid_prefix": "That does not look like a network or range. Use something like 192.168.68 or 192.168.68.100-110.",
+      "no_devices": "No Briturn devices answered in that range. Check they are powered on and joined to your Wi-Fi, then try again."
+    },
+    "abort": {
+      "already_configured": "That device is already set up in Home Assistant."
+    }
+  }
+}
