@@ -1,217 +1,158 @@
-# Briturn Zengge 2014 Home Assistant Integration
+# Briturn / Zengge Home Assistant integration
 
-This folder contains everything needed to control Briturn/Zengge Wi‑Fi plugs
-that speak the 2014 Zengge protocol (TCP port 5577) and integrate them with
-Home Assistant.
+Control Briturn / Zengge Wi-Fi **lights** (RGB + tunable white) and **plugs**
+that speak the Zengge "2014" protocol (TCP port **5577**), and integrate them
+with Home Assistant.
+
+Everything — the Home Assistant integration and the standalone dev tools —
+shares a single protocol library (`ha_custom_component/zengge.py`), so the wire
+format lives in exactly one place.
 
 ## Contents
 
-- `briturn_test.py` – low‑level test tool for the Zengge 2014 protocol
-- `briturn_bridge.py` – HTTP bridge that maps plug names to IPs (via MAC) and
-  exposes `/briturn/<Name>/(on|off)` endpoints
-- `briturn_discover.py` – LAN scanner that finds Zengge plugs and prints
-  `{ip, mac}` JSON
-- `ha_custom_component/` – Home Assistant custom integration `briturn`:
-  - `__init__.py` – Zengge helpers and HA entry setup
-  - `const.py` – shared constants
-  - `config_flow.py` – UI flow that scans the LAN for plugs and lets you
-    select and name them
-  - `switch.py` – switch entity that controls each plug and exposes a proper
-    HA Device
+- `ha_custom_component/` — the Home Assistant custom integration `briturn`:
+  - `zengge.py` — **the protocol library**: frame building, state parsing,
+    colour-temperature maths, a `ZenggeLight` device wrapper (query / set, with
+    retries), and a tuned LAN `discover()`. No Home Assistant dependency, so the
+    standalone tools import it too.
+  - `light.py` — light entity (on/off, brightness, RGB, colour temperature),
+    with 30 s polling so it reflects changes made from the app / a remote / a
+    power cut, and marks the bulb *unavailable* when it can't be reached.
+  - `switch.py` — plug entity (on/off), also polled.
+  - `config_flow.py` — the UI flow that scans for devices and adds one.
+  - `__init__.py`, `const.py` — setup and shared constants.
+  - `manifest.json` — integration metadata.
+  - `strings.json`, `translations/en.json` — the add-device screen text.
+- `briturn_test.py` — low-level CLI for poking a single device.
+- `briturn_discover.py` — LAN scanner that prints `{ip, mac}` JSON.
+- `briturn_bridge.py` — tiny HTTP bridge mapping names to on/off endpoints.
 
-## 1. Onboarding flow: Briturn app → Wi‑Fi → Home Assistant
+## 1. Onboard each device with the Briturn app first
 
-These plugs **must first be joined to your Wi‑Fi** by the vendor app before
-any of the scripts or the HA integration can see them.
+A brand-new or reset device **must be joined to your Wi-Fi by the Briturn app**
+before anything here can see it.
 
-### 1.1. Use the Briturn app to onboard each plug
+1. Plug it in and put it in pairing mode (per the Briturn app).
+2. In the Briturn app, let it discover the device and enter your **2.4 GHz**
+   Wi-Fi SSID and password so it joins your LAN.
 
-For each brand‑new or reset plug:
+Once joined it has an IP on your LAN and listens on TCP port **5577**.
 
-1. Plug it in and put it in pairing mode (follow the Briturn app instructions).
-2. In the **Briturn app**:
-   - Let it **discover** the plug (usually via a temporary AP or Bluetooth).
-   - Enter your **home Wi‑Fi SSID and password** so the plug joins your LAN.
-   - Optionally give it a name inside the app (this name is only for the app).
-
-Once this is done, the plug will have:
-
-- An IP address on your LAN (e.g. `192.168.5.81`),
-- A TCP listener on port **5577** speaking the Zengge 2014 protocol.
-
-Only after this step can you:
-
-- Talk to the plug with `briturn_test.py`,
-- Discover it with `briturn_discover.py`,
-- Or add it via the Home Assistant `briturn` integration.
-
-### 1.2. Test a plug directly
-
-Once a plug has joined your Wi‑Fi (e.g. via the Briturn app):
+### Quick test from the command line
 
 ```bash
-python3 briturn_test.py 192.168.5.81 on
-python3 briturn_test.py 192.168.5.81 off
-python3 briturn_test.py 192.168.5.81 query
+python3 briturn_test.py 192.168.68.100 query     # show decoded state
+python3 briturn_test.py 192.168.68.100 on
+python3 briturn_test.py 192.168.68.100 off
+python3 briturn_test.py 192.168.68.100 white 4000      # 4000 K white
+python3 briturn_test.py 192.168.68.100 rgb ff 00 00    # red
+python3 briturn_test.py 192.168.68.100 raw  81 8a 8b   # send exact bytes
 ```
 
-If these work, the plug is reachable via the Zengge 2014 protocol.
+If `query` returns a decoded state, the device is reachable.
 
-## 2. Discover plugs on the LAN
+## 2. Discover devices on the LAN
 
-`briturn_discover.py` scans a `/24` subnet for Zengge plugs on port 5577 and
-returns a JSON array of `{ip, mac}` objects.
-
-Usage:
+`briturn_discover.py` probes the protocol directly (no ping sweep needed) and
+prints `{ip, mac}` JSON. It accepts either a whole `/24` or a range — a range
+is faster:
 
 ```bash
-python3 briturn_discover.py           # scans 192.168.5.0/24 by default
-python3 briturn_discover.py 192.168.5 # explicit prefix
+python3 briturn_discover.py 192.168.68            # whole /24
+python3 briturn_discover.py 192.168.68.100-135    # just that range
 ```
 
-This is useful for quickly finding all plugs and their MAC addresses.
+Note on scanning: a flat all-at-once connect burst is sub-second but
+*unreliable* — these cheap Wi-Fi chips drop connections under a SYN flood and
+get missed. The scanner therefore uses **moderate concurrency plus a few
+per-host retries** (defaults in `zengge.py`: `SCAN_WORKERS=40`,
+`SCAN_TIMEOUT=0.35`, `SCAN_ATTEMPTS=3`), which finds every device on a `/24` in
+a handful of seconds and a typical range in ~2–3 s.
 
-## 3. Optional bridge: control by name over HTTP
+## 3. Home Assistant custom integration
 
-`briturn_bridge.py` runs a tiny HTTP server that:
+### 3.1 Install
 
-- Maintains a list of plugs by `{ name, mac }`.
-- Resolves `MAC → IP` using `ip neigh` and a quick ping sweep when needed.
-- Reuses the Zengge helpers from `briturn_test.py` to send the on/off commands.
-- Exposes:
-  - `POST /briturn/<Name>/on`
-  - `POST /briturn/<Name>/off`
-
-Example `PLUGS` config inside `briturn_bridge.py`:
-
-```python
-PLUGS = [
-    {"name": "maki", "mac": "08:65:F0:0F:C9:FF"},
-    {"name": "dani", "mac": "08:65:F0:0F:BB:9D"},
-]
-```
-
-Run the bridge:
-
-```bash
-python3 briturn_bridge.py
-```
-
-Then test:
-
-```bash
-curl -X POST "http://127.0.0.1:8081/briturn/maki/on"
-curl -X POST "http://127.0.0.1:8081/briturn/maki/off"
-```
-
-You can wire these endpoints into Home Assistant via `command_line` or
-`rest_command` switches if you prefer a simple HTTP bridge instead of a
-full custom component.
-
-## 4. Home Assistant custom integration
-
-The recommended way is to use the `briturn` custom integration so the plugs
-show up as proper Devices and can be used in automations.
-
-### 4.1. Install the custom component
-
-Copy the `ha_custom_component/` contents into your HA config under
-`custom_components/briturn/`, e.g.:
+Copy the integration into your HA config under `custom_components/briturn/`:
 
 ```text
-/config/custom_components/briturn/__init__.py
-/config/custom_components/briturn/const.py
-/config/custom_components/briturn/config_flow.py
-/config/custom_components/briturn/switch.py
+/config/custom_components/briturn/
+    __init__.py  config_flow.py  const.py  light.py  switch.py  zengge.py
+    manifest.json  strings.json  translations/en.json
 ```
 
-Restart Home Assistant.
+Then restart Home Assistant.
 
-### 4.2. Configure HTTP / trusted proxies (reverse proxy setups)
+### 3.2 Add a device via the UI
 
-If HA is behind a reverse proxy (Apache/Nginx), in your `configuration.yaml`
-add or adjust:
+1. **Settings → Devices & services → + Add Integration**, search **Briturn**.
+2. **Find your Briturn devices** — enter the network or range to scan, e.g.
+   `192.168.68` (whole network) or `192.168.68.100-110` (a range, faster).
+3. **Add a Briturn device** — pick a discovered device, give it a name, and
+   choose whether it is a **Light** (colour / white bulb) or a **Plug / switch**
+   (on-off only).
+
+Each device becomes a HA **Device** plus a `light` or `switch` entity, usable in
+dashboards and automations. The MAC is used as the unique id, so an entry
+survives a DHCP IP change (reserve the IP on your router to be safe).
+
+### 3.3 Reverse proxy (optional)
+
+If HA sits behind a reverse proxy, set trusted proxies in `configuration.yaml`:
 
 ```yaml
 http:
   use_x_forwarded_for: true
   trusted_proxies:
     - 127.0.0.1
-    - 192.168.5.100  # your proxy / host IP
+    - 192.168.68.100   # your proxy / host IP
 ```
 
-Restart Home Assistant after changes.
+## 4. Optional HTTP bridge
 
-### 4.3. Add plugs via the UI
+`briturn_bridge.py` runs a small HTTP server that resolves a plug's current IP
+from its MAC and exposes on/off endpoints:
 
-In Home Assistant:
+- `POST /briturn/<Name>/on`
+- `POST /briturn/<Name>/off`
 
-1. Go to **Settings → Devices & services → + Add Integration**.
-2. Search for **“Briturn Zengge Plugs”**.
-3. Enter your subnet prefix (e.g. `192.168.5`) and start the scan.
-4. When the scan completes, pick a discovered plug from the list and give it
-   a friendly name (e.g. `maki`, `dani`).
-5. Repeat the integration flow for each additional plug you want to add.
+Configure your plugs in the `PLUGS` list at the top of the file, then:
 
-Each plug becomes:
-
-- A **Device** (with Device Info) named as you chose.
-- A **switch entity** you can use in dashboards and automations.
-
-### 4.4. Renaming and automations
-
-After adding plugs:
-
-- You can rename the **Device** and the **switch entity** from the HA UI.
-- The devices appear in **device‑based automations**, so you can do things
-  like “When sun sets, turn on `maki`.”
-
-## 5. TLS and remote access notes (optional)
-
-In our setup we (example only, adapt to your environment):
-
-- Ran Home Assistant on `http://127.0.0.1:8123`.
-- Terminated TLS on Apache with a Let’s Encrypt certificate.
-- Exposed HA at `https://your-public-domain.example:10443/` and used that URL as
-  `external_url` in `configuration.yaml`:
-
-```yaml
-homeassistant:
-  external_url: "https://your-public-domain.example:10443"
-  internal_url: "http://127.0.0.1:8123"
+```bash
+python3 briturn_bridge.py
+curl -X POST "http://127.0.0.1:8081/briturn/Lounge/on"
 ```
 
-And the Apache vhost (simplified) looked like:
+Useful if you'd rather wire `rest_command` switches than use the full
+integration.
 
-```apache
-<IfModule mod_ssl.c>
-<VirtualHost *:10443>
-    ServerName your-public-domain.example
+## Tests
 
-    <Proxy *>
-        Require all granted
-    </Proxy>
+The protocol library (`ha_custom_component/zengge.py`) has a dependency-free unit
+suite covering framing/checksums, the colour-temperature maths and its inverse,
+colour-frame building, state parsing, discovery spec expansion, and the
+`ZenggeLight` wire behaviour (power-before-colour on turn-on, unavailable on
+timeout) via a fake socket. No Home Assistant and no real device needed:
 
-    ProxyPreserveHost On
-
-    ProxyPass "/api/websocket"  "ws://127.0.0.1:8123/api/websocket"
-    ProxyPassReverse "/api/websocket"  "ws://127.0.0.1:8123/api/websocket"
-
-    ProxyPass "/"  "http://127.0.0.1:8123/" upgrade=websocket connectiontimeout=5 timeout=60 keepalive=on
-    ProxyPassReverse "/"  "http://127.0.0.1:8123/"
-
-    <Location />
-        RequestHeader set X-Forwarded-Proto "https"
-        RequestHeader set X-Forwarded-Port "10443"
-    </Location>
-
-    SSLCertificateFile /etc/letsencrypt/live/your-public-domain.example/fullchain.pem
-    SSLCertificateKeyFile /etc/letsencrypt/live/your-public-domain.example/privkey.pem
-    Include /etc/letsencrypt/options-ssl-apache.conf
-</VirtualHost>
-</IfModule>
+```bash
+python3 -m unittest discover -s tests     # stdlib only
+python3 -m pytest tests                   # if you have pytest
 ```
 
-This allows Home Assistant mobile apps to connect at
-`https://your-public-domain.example:10443` without dealing with subpaths like `/ha/`.
+## Protocol notes
 
+Frames are a fixed list of bytes plus a 1-byte checksum (the sum of the
+preceding bytes). The three used here:
+
+- **Query** `81 8A 8B` → 14-byte state reply.
+- **Power** `71 <23 on | 24 off> <F0|0F>`.
+- **Colour** `31 R G B W1 W2 <mode>` — mode `F0` = RGB, `0F` = white.
+
+Two behaviours the code is built around:
+
+- Power and colour are **independent registers**, and a colour frame does not
+  reliably power the device on across all firmware, so a turn-on always sends an
+  explicit power-on first, then the colour frame.
+- The device's white/RGB mode is chosen by the **mode byte we send**, not by
+  "whichever value happens to be set", so Home Assistant's reported colour mode
+  and the device always agree.

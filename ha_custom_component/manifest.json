@@ -1,0 +1,12 @@
+{
+  "domain": "briturn",
+  "name": "Briturn (Zengge)",
+  "version": "0.2.0",
+  "config_flow": true,
+  "codeowners": ["@rdircio"],
+  "dependencies": [],
+  "documentation": "https://github.com/rdircio/briturnplug",
+  "issue_tracker": "https://github.com/rdircio/briturnplug/issues",
+  "iot_class": "local_polling",
+  "requirements": []
+}
